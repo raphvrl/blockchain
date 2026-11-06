@@ -1,57 +1,78 @@
-# Sample Hardhat 3 Project (`node:test` and `viem`)
+# OpenBounty
 
-This project showcases a Hardhat 3 project using the native Node.js test runner (`node:test`) and the `viem` library for Ethereum interactions.
+Plateforme décentralisée qui finance la correction de bugs dans des projets
+open source. Projet EPITECH Blockchain / Web3 — réseau **Base Sepolia**
+(testnet, aucun argent réel).
 
-To learn more about Hardhat 3, please visit the [Getting Started guide](https://hardhat.org/docs/getting-started#getting-started-with-hardhat-3). To share your feedback, join our [Hardhat 3](https://hardhat.org/hardhat3-telegram-group) Telegram group or [open an issue](https://github.com/NomicFoundation/hardhat/issues/new) in our GitHub issue tracker.
-
-## Project Overview
-
-This example project includes:
-
-- A simple Hardhat configuration file.
-- Foundry-compatible Solidity unit tests.
-- TypeScript integration tests using [`node:test`](nodejs.org/api/test.html), the new Node.js native test runner, and [`viem`](https://viem.sh/).
-- Examples demonstrating how to connect to different types of networks, including locally simulating OP mainnet.
-
-## Usage
-
-### Running Tests
-
-To run all the tests in the project, execute the following command:
-
-```shell
-npx hardhat test
+```
+FINANCER  →  PROPOSER  →  VALIDER  →  PAYER
 ```
 
-You can also selectively run the Solidity or `node:test` tests:
+1. Des **sponsors** déposent des ETH de test dans une prime.
+2. Des **développeurs** proposent une correction (lien Pull Request + commit).
+3. Trois **validateurs** désignés à la création votent : 2 votes sur la même
+   solution désignent le gagnant.
+4. Le gagnant retire la récompense. Si la prime expire sans gagnant, chaque
+   sponsor récupère sa contribution.
+
+Le contrat garde les fonds et applique ces règles. Il n'y a **aucun
+administrateur** : personne ne peut déplacer les fonds en dehors des règles.
+
+> **État d'avancement** : contrat `OpenBounty.sol` écrit, testé en local et
+> déployé et vérifié sur Base Sepolia (BaseScan). Frontend : à venir.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — états, comptabilité des fonds, organisation du dépôt
+- [Rôles, permissions et risques](docs/ROLES.md)
+
+## Installation
+
+Prérequis : Node.js 22+.
 
 ```shell
-npx hardhat test solidity
-npx hardhat test nodejs
+npm install
 ```
 
-### Make a deployment to Sepolia
-
-This project includes an example Ignition module to deploy the contract. You can deploy this module to a locally simulated chain or to Sepolia.
-
-To run the deployment to a local chain:
+## Tests
 
 ```shell
-npx hardhat ignition deploy ignition/modules/Counter.ts
+npm test                 # tout (OpenBounty + exercices)
+npm run test:openbounty  # uniquement OpenBounty
+npm run typecheck        # compile puis vérifie les types TypeScript
 ```
 
-To run the deployment to Sepolia, you need an account with funds to send the transaction. The provided Hardhat configuration includes a Configuration Variable called `SEPOLIA_PRIVATE_KEY`, which you can use to set the private key of the account you want to use.
+## Déploiement
 
-You can set the `SEPOLIA_PRIVATE_KEY` variable using the `hardhat-keystore` plugin or by setting it as an environment variable.
-
-To set the `SEPOLIA_PRIVATE_KEY` config variable using `hardhat-keystore`:
+Les secrets sont stockés dans le keystore Hardhat (jamais dans Git) :
 
 ```shell
-npx hardhat keystore set SEPOLIA_PRIVATE_KEY
+npx hardhat keystore set BASE_SEPOLIA_RPC_URL
+npx hardhat keystore set BASE_SEPOLIA_PRIVATE_KEY
+npx hardhat keystore set BASESCAN_API_KEY      # nécessaire pour la vérification
 ```
 
-After setting the variable, you can run the deployment with the Sepolia network:
-
 ```shell
-npx hardhat ignition deploy --network sepolia ignition/modules/Counter.ts
+npm run deploy:local            # réseau simulé, pour essayer
+npm run deploy:base-sepolia     # Base Sepolia
+```
+
+### Adresses des contrats (Base Sepolia, chain id 84532)
+
+| Contrat | Adresse | Statut |
+| --- | --- | --- |
+| **OpenBounty** | [`0x43a27d357330c6d33F860FB5977a5E1454628360`](https://sepolia.basescan.org/address/0x43a27d357330c6d33F860FB5977a5E1454628360) | déployé et vérifié sur [BaseScan](https://sepolia.basescan.org/address/0x43a27d357330c6d33F860FB5977a5E1454628360#code) et [Blockscout](https://base-sepolia.blockscout.com/address/0x43a27d357330c6d33F860FB5977a5E1454628360#code) |
+| SimpleEscrow (exercice) | `0x80fB57D424c63FF934a74e0E0B4501973E42989a` | exercice du cours, non vérifié |
+
+## Organisation du dépôt
+
+```
+contracts/OpenBounty.sol    contrat final
+contracts/attacks/          contrats malveillants pour les tests de sécurité
+contracts/exercises/        exercices : Counter, Guestbook, SimpleEscrow
+test/OpenBounty.ts          tests du contrat final
+test/exercises/             tests des exercices
+ignition/modules/           modules de déploiement
+exercises/                  ancienne interface SimpleEscrow (référence)
+docs/                       documentation
 ```
