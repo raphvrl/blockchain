@@ -33,6 +33,13 @@ export default defineConfig({
       chainType: "op",
     },
 
+    // Nœud local lancé avec `npx hardhat node` (voir scripts/seed-local.ts)
+    localhost: {
+      type: "http",
+      chainType: "l1",
+      url: "http://127.0.0.1:8545",
+    },
+
     sepolia: {
       type: "http",
       chainType: "l1",

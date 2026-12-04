@@ -29,10 +29,26 @@ ignition/modules/
   exercises/                déploiements des exercices
 ignition/deployments/       adresses et historique des déploiements (versionnés)
 scripts/                    scripts utilitaires (check-base-sepolia.ts, …)
+frontend/
+  src/pages/                Explorer, Détail, Créer, Mon espace
+  src/hooks/                lecture des primes/événements, envoi des transactions
+  src/contract/             ABI générée (npm --prefix frontend run export-abi)
 exercises/
   simple-escrow-frontend/   ancienne interface (SimpleEscrow), gardée en référence
 docs/                       cette documentation
 ```
+
+## Le frontend
+
+- **Lectures** : directement sur le contrat (`getBounty`, `getSubmissions`, …) via wagmi/viem.
+- **Historique** : les événements du contrat, lus avec `eth_getLogs`. Les RPC publics
+  limitent la plage de blocs (200 pour `sepolia.base.org`), donc le frontend essaie
+  plusieurs RPC publics dans l'ordre (voir `LOG_ENDPOINTS` dans `src/deployment.ts`).
+- **Écritures** : chaque action est d'abord **simulée** (`simulateContract`), ce qui
+  détecte une erreur du contrat avant d'ouvrir MetaMask, puis envoyée et attendue.
+  Les erreurs du contrat (`NotValidator`, `AlreadyVoted`…) sont traduites en français.
+- **Horloge** : les dates du formulaire sont calculées avec l'heure de la **blockchain**
+  (`block.timestamp`), car c'est celle que le contrat compare.
 
 ## Le contrat
 
