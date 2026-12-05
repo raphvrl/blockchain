@@ -257,6 +257,11 @@ main.container {
   border-color: rgba(248, 113, 113, 0.5);
   background: rgba(248, 113, 113, 0.1);
 }
+.badge.disputed {
+  color: #f472b6;
+  border-color: rgba(244, 114, 182, 0.5);
+  background: rgba(244, 114, 182, 0.1);
+}
 
 /* ------------------------------ Cartes ------------------------------------ */
 .card {

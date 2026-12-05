@@ -27,6 +27,7 @@ type FunctionName =
   | "fundBounty"
   | "submitSolution"
   | "approveSolution"
+  | "voteDispute"
   | "finalizeExpired"
   | "claimRefund"
   | "withdraw";

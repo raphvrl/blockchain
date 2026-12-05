@@ -53,6 +53,7 @@ export const STATUS_LABEL: Record<number, string> = {
   [Status.REVIEW]: "En validation",
   [Status.AWARDED]: "Attribuée",
   [Status.EXPIRED]: "Expirée",
+  [Status.DISPUTED]: "En litige",
 };
 
 /**

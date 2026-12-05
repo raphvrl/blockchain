@@ -1,5 +1,5 @@
 /**
- * Prépare un nœud LOCAL avec des primes de démonstration pour tester
+ * Prépare un nœud LOCAL avec 5 primes de démonstration pour tester
  * le frontend sans dépenser d'ETH de test.
  *
  *   Terminal 1 : npx hardhat node
@@ -11,7 +11,10 @@
 import { network } from "hardhat";
 import { parseEther } from "viem";
 
-const { viem, networkHelpers } = await network.create({ network: "localhost" });
+// Par défaut le nœud local ; SEED_NETWORK permet de lancer les tests sur le réseau simulé.
+const { viem, networkHelpers } = await network.create({
+  network: process.env.SEED_NETWORK ?? "localhost",
+});
 const publicClient = await viem.getPublicClient();
 const wallets = await viem.getWalletClients();
 const [creator, validator1, validator2, validator3, sponsorA, sponsorB, devAlice, devBob] = wallets;
@@ -24,6 +27,8 @@ const validators = [
 
 const openBounty = await viem.deployContract("OpenBounty");
 console.log("OpenBounty (local) :", openBounty.address);
+export const contractAddress = openBounty.address;
+export const statuses: number[] = [];
 
 async function latest() {
   return BigInt(await networkHelpers.time.latest());
@@ -75,6 +80,15 @@ for (const id of [b1, b2, b3]) {
     { account: devBob.account },
   );
 }
+// #4 : deux validateurs votent pour deux solutions différentes -> litige.
+// Les sponsors (créateur + sponsorA + sponsorB, 0,6 ETH) doivent être 2 sur 3
+// à voter pour la même solution (plus de 0,3 ETH).
+const b4 = await create("Régression d'affichage sur mobile\nLe tableau de bord dépasse la largeur de l'écran sous 360 px.", 60, 2 * DAY, "0.2");
+await openBounty.write.fundBounty([b4], { account: sponsorA.account, value: parseEther("0.2") });
+await openBounty.write.fundBounty([b4], { account: sponsorB.account, value: parseEther("0.2") });
+await openBounty.write.submitSolution([b4, "https://github.com/acme/app/pull/300", "f00ba4"], { account: devAlice.account });
+await openBounty.write.submitSolution([b4, "https://github.com/acme/app/pull/301", "ba5eba"], { account: devBob.account });
+
 await networkHelpers.time.increase(61); // les soumissions sont fermées -> REVIEW
 
 // #1 — EN VALIDATION : 1 vote sur 2
@@ -84,6 +98,10 @@ await openBounty.write.approveSolution([b1, 0n], { account: validator1.account }
 await openBounty.write.approveSolution([b2, 1n], { account: validator1.account });
 await openBounty.write.approveSolution([b2, 1n], { account: validator2.account });
 
+// #4 — EN LITIGE : validateur 1 et 2 ne sont pas d'accord
+await openBounty.write.approveSolution([b4, 0n], { account: validator1.account });
+await openBounty.write.approveSolution([b4, 1n], { account: validator2.account });
+
 // #3 — EXPIRÉE : personne ne vote, la validation se termine
 await networkHelpers.time.increase(2 * DAY + 10);
 
@@ -91,6 +109,7 @@ const count = await openBounty.read.bountyCount();
 console.log(`${count} primes créées. Statuts :`);
 for (let i = 0n; i < count; i++) {
   const b = await openBounty.read.getBounty([i]);
+  statuses.push(Number(b.status));
   console.log(`  #${i} status=${b.status} reward=${b.totalReward}`);
 }
 console.log("Bloc :", await publicClient.getBlockNumber());

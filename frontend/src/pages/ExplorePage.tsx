@@ -10,9 +10,12 @@ const FILTERS: { key: number | "all"; label: string }[] = [
   { key: "all", label: "Toutes" },
   { key: Status.OPEN, label: STATUS_LABEL[Status.OPEN] },
   { key: Status.REVIEW, label: STATUS_LABEL[Status.REVIEW] },
+  { key: Status.DISPUTED, label: STATUS_LABEL[Status.DISPUTED] },
   { key: Status.AWARDED, label: STATUS_LABEL[Status.AWARDED] },
   { key: Status.EXPIRED, label: STATUS_LABEL[Status.EXPIRED] },
 ];
+
+const ACTIVE_STATUSES: number[] = [Status.OPEN, Status.REVIEW, Status.DISPUTED];
 
 export function ExplorePage() {
   const { bounties, isLoading, error } = useBounties();
@@ -24,7 +27,7 @@ export function ExplorePage() {
     .filter((b) => filter === "all" || Number(b.status) === filter);
 
   const totalOpen = bounties
-    .filter((b) => Number(b.status) === Status.OPEN || Number(b.status) === Status.REVIEW)
+    .filter((b) => ACTIVE_STATUSES.includes(Number(b.status)))
     .reduce((sum, b) => sum + b.totalReward, 0n);
 
   return (

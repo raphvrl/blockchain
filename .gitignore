@@ -30,3 +30,6 @@
 
 # Snapshot cheatcodes output
 /snapshots
+
+# Captures du test e2e (générées)
+e2e/screenshots/

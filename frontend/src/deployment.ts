@@ -28,6 +28,12 @@ const DEPLOYED_LOCAL: Address = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 export const OPEN_BOUNTY_ADDRESS = (import.meta.env.VITE_OPENBOUNTY_ADDRESS ??
   (isLocal ? DEPLOYED_LOCAL : DEPLOYED_BASE_SEPOLIA)) as Address;
 
+/**
+ * Durée du litige après la fin de la validation (secondes).
+ * Doit correspondre à `DISPUTE_PERIOD` dans contracts/OpenBounty.sol.
+ */
+export const DISPUTE_PERIOD_SECONDS = 3n * 24n * 3600n;
+
 /** Bloc du déploiement : aucun événement n'existe avant. */
 export const DEPLOY_BLOCK = isLocal ? 0n : 55302172n;
 

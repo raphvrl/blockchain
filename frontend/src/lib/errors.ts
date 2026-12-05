@@ -22,6 +22,12 @@ const MESSAGES: Record<string, (args: readonly unknown[]) => string> = {
   ValidatorCannotSubmit: () =>
     "Un validateur ne peut pas proposer de solution sur sa propre prime.",
   AlreadyVoted: () => "Tu as déjà voté pour cette prime (un seul vote).",
+  NotSponsor: () =>
+    "Seuls les sponsors qui ont financé cette prime peuvent trancher le litige.",
+  NotCandidate: () =>
+    "Cette solution n'a pas reçu de vote de validateur : elle ne peut pas être choisie.",
+  ValidatorCannotVoteDispute: () =>
+    "Un validateur ne vote pas dans le litige : il a déjà voté en validation.",
   NotExpiredYet: () => "La période de validation n'est pas encore terminée.",
   NothingToRefund: () =>
     "Aucun remboursement disponible (rien versé, ou déjà réclamé).",

@@ -10,7 +10,10 @@ const REVIEW = 1;
 const AWARDED = 2;
 const EXPIRED = 3;
 
+const DISPUTED = 4;
+
 const HOUR = 3600;
+const DISPUTE_PERIOD = 3n * 24n * BigInt(HOUR); // 3 jours, comme le contrat
 
 describe("OpenBounty", async function () {
   const { viem, networkHelpers } = await network.create();
@@ -107,6 +110,46 @@ describe("OpenBounty", async function () {
     await ctx.openBounty.write.fundBounty([0n], {
       account: sponsorB.account,
       value: parseEther("0.25"),
+    });
+    await goTo(ctx.reviewDeadline);
+    return ctx;
+  }
+
+  /**
+   * Prime en litige (état DISPUTED) :
+   *  - créateur 1 ETH, sponsorA 0,5 ETH, sponsorB 0,6 ETH (total 2,1 ETH)
+   *  - 3 solutions : devAlice (0), devBob (1), stranger (2, sans vote)
+   *  - validateur 1 vote la solution 0, validateur 2 la solution 1
+   *  - fin de la revue atteinte : le litige est ouvert
+   */
+  async function setupDisputedSplit() {
+    const ctx = await setup(parseEther("1")); // créateur : 1 ETH
+    await ctx.openBounty.write.fundBounty([0n], {
+      account: sponsorA.account,
+      value: parseEther("0.5"),
+    });
+    await ctx.openBounty.write.fundBounty([0n], {
+      account: sponsorB.account,
+      value: parseEther("0.6"),
+    });
+    await ctx.openBounty.write.submitSolution(
+      [0n, "https://github.com/acme/fastrender/pull/1", "aaaaaaa"],
+      { account: devAlice.account },
+    );
+    await ctx.openBounty.write.submitSolution(
+      [0n, "https://github.com/acme/fastrender/pull/2", "bbbbbbb"],
+      { account: devBob.account },
+    );
+    await ctx.openBounty.write.submitSolution(
+      [0n, "https://github.com/acme/fastrender/pull/3", "ccccccc"],
+      { account: stranger.account },
+    );
+    await goTo(ctx.submissionDeadline);
+    await ctx.openBounty.write.approveSolution([0n, 0n], {
+      account: validator1.account,
+    });
+    await ctx.openBounty.write.approveSolution([0n, 1n], {
+      account: validator2.account,
     });
     await goTo(ctx.reviewDeadline);
     return ctx;
@@ -620,6 +663,441 @@ describe("OpenBounty", async function () {
   });
 
   // --------------------------------------------------------------------
+  describe("litige (vote des sponsors)", function () {
+    it("passe en DISPUTED après la revue si 2 solutions ont été votées, puis EXPIRED", async function () {
+      const { openBounty, reviewDeadline } = await setupDisputedSplit();
+
+      assert.equal(await statusOf(openBounty), DISPUTED);
+      await goTo(reviewDeadline + DISPUTE_PERIOD - 5n);
+      assert.equal(await statusOf(openBounty), DISPUTED);
+      await goTo(reviewDeadline + DISPUTE_PERIOD);
+      assert.equal(await statusOf(openBounty), EXPIRED);
+    });
+
+    it("expose les candidats et la fin du litige", async function () {
+      const { openBounty, reviewDeadline } = await setupDisputedSplit();
+
+      assert.deepEqual([...(await openBounty.read.getCandidates([0n]))], [0n, 1n]);
+      assert.equal(
+        await openBounty.read.disputeDeadline([0n]),
+        reviewDeadline + DISPUTE_PERIOD,
+      );
+    });
+
+    it("pas de litige si une seule solution a reçu des votes", async function () {
+      const { openBounty, reviewDeadline } = await setupInReview();
+      await openBounty.write.approveSolution([0n, 0n], { account: validator1.account });
+
+      await goTo(reviewDeadline);
+      assert.equal(await statusOf(openBounty), EXPIRED);
+    });
+
+    it("pas de litige sans aucun vote de validateur", async function () {
+      const { openBounty, reviewDeadline } = await setupInReview();
+
+      await goTo(reviewDeadline);
+      assert.equal(await statusOf(openBounty), EXPIRED);
+    });
+
+    it("un sponsor vote : son poids est ajouté et DisputeVoted est émis", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      await viem.assertions.emitWithArgs(
+        openBounty.write.voteDispute([0n, 0n], { account: sponsorA.account }),
+        openBounty,
+        "DisputeVoted",
+        [0n, 0n, addr(sponsorA), parseEther("0.5"), parseEther("0.5")],
+      );
+      assert.equal(await openBounty.read.disputeWeight([0n, 0n]), parseEther("0.5"));
+      assert.equal(await openBounty.read.hasVotedDispute([0n, addr(sponsorA)]), true);
+      // 0,5 ETH sur 2,1 ETH : pas de majorité, le litige continue
+      assert.equal(await statusOf(openBounty), DISPUTED);
+    });
+
+    it("la majorité absolue des ETH désigne le gagnant et crédite le développeur", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      await openBounty.write.voteDispute([0n, 0n], { account: sponsorA.account });
+      // sponsorA (0,5) + sponsorB (0,6) = 1,1 ETH sur 2,1 : plus de 50 %
+      await viem.assertions.emitWithArgs(
+        openBounty.write.voteDispute([0n, 0n], { account: sponsorB.account }),
+        openBounty,
+        "BountyAwarded",
+        [0n, 0n, addr(devAlice), parseEther("2.1")],
+      );
+
+      const bounty = await openBounty.read.getBounty([0n]);
+      assert.equal(Number(bounty.status), AWARDED);
+      assert.equal(bounty.winningSubmissionId, 0n);
+      assert.equal(
+        await openBounty.read.pendingWithdrawals([addr(devAlice)]),
+        parseEther("2.1"),
+      );
+      assert.equal(await openBounty.read.totalLiabilities(), parseEther("2.1"));
+      assert.equal(
+        await publicClient.getBalance({ address: openBounty.address }),
+        parseEther("2.1"),
+      );
+    });
+
+    it("exactement 50 % ne suffit pas", async function () {
+      const ctx = await setup(parseEther("1")); // créateur : 1 ETH
+      await ctx.openBounty.write.fundBounty([0n], {
+        account: sponsorA.account,
+        value: parseEther("1"),
+      }); // total : 2 ETH
+      await ctx.openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/1", "aaaaaaa"],
+        { account: devAlice.account },
+      );
+      await ctx.openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/2", "bbbbbbb"],
+        { account: devBob.account },
+      );
+      await goTo(ctx.submissionDeadline);
+      await ctx.openBounty.write.approveSolution([0n, 0n], { account: validator1.account });
+      await ctx.openBounty.write.approveSolution([0n, 1n], { account: validator2.account });
+      await goTo(ctx.reviewDeadline);
+
+      // 1 ETH sur 2 ETH = 50 % pile : pas assez
+      await ctx.openBounty.write.voteDispute([0n, 0n], { account: creator.account });
+      assert.equal(await statusOf(ctx.openBounty), DISPUTED);
+      assert.equal(
+        await ctx.openBounty.read.pendingWithdrawals([addr(devAlice)]),
+        0n,
+      );
+    });
+
+    it("seuls les sponsors peuvent voter", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      await viem.assertions.revertWithCustomError(
+        openBounty.write.voteDispute([0n, 0n], { account: validator1.account }),
+        openBounty,
+        "NotSponsor",
+      );
+      await viem.assertions.revertWithCustomError(
+        openBounty.write.voteDispute([0n, 0n], { account: stranger.account }),
+        openBounty,
+        "NotSponsor",
+      );
+    });
+
+    it("un sponsor ne peut voter qu'une fois", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      await openBounty.write.voteDispute([0n, 0n], { account: creator.account });
+      await viem.assertions.revertWithCustomError(
+        openBounty.write.voteDispute([0n, 1n], { account: creator.account }),
+        openBounty,
+        "AlreadyVoted",
+      );
+    });
+
+    it("refuse une solution non candidate ou inexistante", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      // solution 2 : soumise, mais aucun validateur ne l'a votée
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        openBounty.write.voteDispute([0n, 2n], { account: sponsorA.account }),
+        openBounty,
+        "NotCandidate",
+        [0n, 2n],
+      );
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        openBounty.write.voteDispute([0n, 9n], { account: sponsorA.account }),
+        openBounty,
+        "SolutionDoesNotExist",
+        [0n, 9n],
+      );
+    });
+
+    it("refuse de voter hors litige", async function () {
+      // pendant la revue : pas encore de litige
+      const review = await setupInReview();
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        review.openBounty.write.voteDispute([0n, 0n], { account: creator.account }),
+        review.openBounty,
+        "WrongStatus",
+        [REVIEW],
+      );
+
+      // après la fin du litige
+      const ctx = await setupDisputedSplit();
+      await goTo(ctx.reviewDeadline + DISPUTE_PERIOD);
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        ctx.openBounty.write.voteDispute([0n, 0n], { account: creator.account }),
+        ctx.openBounty,
+        "WrongStatus",
+        [EXPIRED],
+      );
+    });
+
+    it("pendant le litige : pas de vote de validateur, pas de remboursement", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        openBounty.write.approveSolution([0n, 0n], { account: validator3.account }),
+        openBounty,
+        "WrongStatus",
+        [DISPUTED],
+      );
+      await viem.assertions.revertWithCustomError(
+        openBounty.write.claimRefund([0n], { account: creator.account }),
+        openBounty,
+        "NotExpiredYet",
+      );
+      await viem.assertions.revertWithCustomError(
+        openBounty.write.finalizeExpired([0n]),
+        openBounty,
+        "NotExpiredYet",
+      );
+      assert.equal(await statusOf(openBounty), DISPUTED);
+    });
+
+    it("après AWARDED : plus aucun vote de litige", async function () {
+      const { openBounty } = await setupDisputedSplit();
+      await openBounty.write.voteDispute([0n, 1n], { account: sponsorA.account });
+      await openBounty.write.voteDispute([0n, 1n], { account: sponsorB.account });
+
+      assert.equal(await statusOf(openBounty), AWARDED);
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        openBounty.write.voteDispute([0n, 0n], { account: creator.account }),
+        openBounty,
+        "WrongStatus",
+        [AWARDED],
+      );
+    });
+
+    it("sans majorité : expiration puis remboursement de chacun", async function () {
+      const { openBounty, reviewDeadline } = await setupDisputedSplit();
+      await openBounty.write.voteDispute([0n, 0n], { account: sponsorA.account });
+
+      await goTo(reviewDeadline + DISPUTE_PERIOD);
+      await openBounty.write.claimRefund([0n], { account: creator.account });
+      await openBounty.write.claimRefund([0n], { account: sponsorA.account });
+      await openBounty.write.claimRefund([0n], { account: sponsorB.account });
+      await openBounty.write.withdraw({ account: creator.account });
+      await openBounty.write.withdraw({ account: sponsorA.account });
+      await openBounty.write.withdraw({ account: sponsorB.account });
+
+      assert.equal(await statusOf(openBounty), EXPIRED);
+      assert.equal(await openBounty.read.totalLiabilities(), 0n);
+      assert.equal(
+        await publicClient.getBalance({ address: openBounty.address }),
+        0n,
+      );
+    });
+  });
+
+  // --------------------------------------------------------------------
+  describe("litige : cas limites et matrice de scénarios", function () {
+    type Wallet = (typeof wallets)[number];
+
+    /**
+     * Joue une prime de bout en bout jusqu'à la fin de la revue.
+     *  - fundings : [portefeuille, ETH] ; le premier est le créateur
+     *  - validatorVotes[i] : solution votée par le validateur i+1
+     *  - disputeVotes : votes des sponsors, une fois la revue finie
+     * Trois solutions sont soumises : 0 (devAlice), 1 (devBob), 2 (stranger).
+     */
+    async function runScenario(scenario: {
+      fundings: [Wallet, string][];
+      validatorVotes: bigint[];
+      disputeVotes: [Wallet, bigint][];
+    }) {
+      const openBounty = await deployOpenBounty();
+      const now = BigInt(await networkHelpers.time.latest());
+      const submissionDeadline = now + BigInt(HOUR);
+      const reviewDeadline = now + BigInt(2 * HOUR);
+
+      const [creatorWallet, creatorEth] = scenario.fundings[0];
+      await openBounty.write.createBounty(
+        ["ipfs://scenario", validators, submissionDeadline, reviewDeadline],
+        { account: creatorWallet.account, value: parseEther(creatorEth) },
+      );
+      for (const [wallet, eth] of scenario.fundings.slice(1)) {
+        await openBounty.write.fundBounty([0n], {
+          account: wallet.account,
+          value: parseEther(eth),
+        });
+      }
+
+      const developers = [devAlice, devBob, stranger];
+      for (let i = 0; i < developers.length; i++) {
+        await openBounty.write.submitSolution(
+          [0n, `https://github.com/acme/fastrender/pull/${i + 1}`, `commit${i}`],
+          { account: developers[i].account },
+        );
+      }
+
+      await goTo(submissionDeadline);
+      const voters = [validator1, validator2, validator3];
+      for (let i = 0; i < scenario.validatorVotes.length; i++) {
+        await openBounty.write.approveSolution([0n, scenario.validatorVotes[i]], {
+          account: voters[i].account,
+        });
+      }
+
+      await goTo(reviewDeadline);
+      for (const [wallet, submissionId] of scenario.disputeVotes) {
+        await openBounty.write.voteDispute([0n, submissionId], {
+          account: wallet.account,
+        });
+      }
+
+      return { openBounty, reviewDeadline };
+    }
+
+    const cases: {
+      name: string;
+      scenario: Parameters<typeof runScenario>[0];
+      winner: bigint | null; // null = pas de gagnant, expiration
+    }[] = [
+      {
+        name: "2 candidats : sponsors à 1,1 ETH sur 2,1 gagnent la solution 0",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "0.5"], [sponsorB, "0.6"]],
+          validatorVotes: [0n, 1n],
+          disputeVotes: [[sponsorA, 0n], [sponsorB, 0n]],
+        },
+        winner: 0n,
+      },
+      {
+        name: "2 candidats : exactement 50 % ne gagne pas, expiration",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "1"]],
+          validatorVotes: [0n, 1n],
+          disputeVotes: [[creator, 0n], [sponsorA, 1n]],
+        },
+        winner: null,
+      },
+      {
+        name: "2 candidats : un sponsor minoritaire seul ne décide pas",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "0.5"], [sponsorB, "0.6"]],
+          validatorVotes: [0n, 1n],
+          disputeVotes: [[sponsorA, 0n]],
+        },
+        winner: null,
+      },
+      {
+        name: "2 candidats : le créateur à lui seul (> 50 %) décide",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "0.4"]],
+          validatorVotes: [0n, 1n],
+          disputeVotes: [[creator, 1n]],
+        },
+        winner: 1n,
+      },
+      {
+        name: "3 candidats : les sponsors peuvent choisir le 3e validateur (solution 2)",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "0.5"], [sponsorB, "0.6"]],
+          validatorVotes: [0n, 1n, 2n],
+          disputeVotes: [[sponsorA, 2n], [sponsorB, 2n]],
+        },
+        winner: 2n,
+      },
+      {
+        name: "3 candidats : sponsors divisés entre 2 solutions, expiration",
+        scenario: {
+          fundings: [[creator, "1"], [sponsorA, "0.5"], [sponsorB, "0.6"]],
+          validatorVotes: [0n, 1n, 2n],
+          disputeVotes: [[sponsorA, 0n], [sponsorB, 2n]],
+        },
+        winner: null,
+      },
+    ];
+
+    for (const c of cases) {
+      it(`matrice : ${c.name}`, async function () {
+        const { openBounty, reviewDeadline } = await runScenario(c.scenario);
+
+        if (c.winner !== null) {
+          assert.equal(await statusOf(openBounty), AWARDED);
+          const bounty = await openBounty.read.getBounty([0n]);
+          assert.equal(bounty.winningSubmissionId, c.winner);
+          assert.equal(await openBounty.read.totalLiabilities(), bounty.totalReward);
+        } else {
+          assert.equal(await statusOf(openBounty), DISPUTED);
+          await goTo(reviewDeadline + DISPUTE_PERIOD);
+          await openBounty.write.finalizeExpired([0n]);
+          assert.equal(await statusOf(openBounty), EXPIRED);
+        }
+        // Le solde du contrat couvre toujours ce qui est dû
+        assert.ok(
+          (await publicClient.getBalance({ address: openBounty.address })) >=
+            (await openBounty.read.totalLiabilities()),
+        );
+      });
+    }
+
+    it("un validateur qui finance la prime ne peut pas voter au litige, mais peut se faire rembourser", async function () {
+      const ctx = await setup(parseEther("1")); // créateur : 1 ETH
+      // validator1 finance aussi la prime (0,5 ETH) : il est sponsor ET validateur
+      await ctx.openBounty.write.fundBounty([0n], {
+        account: validator1.account,
+        value: parseEther("0.5"),
+      });
+      await ctx.openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/1", "aaaaaaa"],
+        { account: devAlice.account },
+      );
+      await ctx.openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/2", "bbbbbbb"],
+        { account: devBob.account },
+      );
+      await goTo(ctx.submissionDeadline);
+      await ctx.openBounty.write.approveSolution([0n, 0n], { account: validator1.account });
+      await ctx.openBounty.write.approveSolution([0n, 1n], { account: validator2.account });
+      await goTo(ctx.reviewDeadline);
+      assert.equal(await statusOf(ctx.openBounty), DISPUTED);
+
+      // Refusé : il a déjà voté en tant que validateur
+      await viem.assertions.revertWithCustomError(
+        ctx.openBounty.write.voteDispute([0n, 0n], { account: validator1.account }),
+        ctx.openBounty,
+        "ValidatorCannotVoteDispute",
+      );
+
+      // Son remboursement reste possible si la prime expire
+      await goTo(ctx.reviewDeadline + DISPUTE_PERIOD);
+      await ctx.openBounty.write.claimRefund([0n], { account: validator1.account });
+      await ctx.openBounty.write.withdraw({ account: validator1.account });
+      assert.equal(await ctx.openBounty.read.totalLiabilities(), parseEther("1"));
+    });
+
+    it("accepte les votes juste avant la fin du litige", async function () {
+      const { openBounty, reviewDeadline } = await setupDisputedSplit();
+
+      // Chaque transaction avance l'horloge de quelques secondes : marge large
+      await goTo(reviewDeadline + DISPUTE_PERIOD - 10n);
+      await openBounty.write.voteDispute([0n, 0n], { account: creator.account });
+      assert.equal(await statusOf(openBounty), DISPUTED); // 1 ETH sur 2,1
+      await openBounty.write.voteDispute([0n, 0n], { account: sponsorA.account });
+      assert.equal(await statusOf(openBounty), AWARDED); // 1,5 ETH sur 2,1
+    });
+
+    it("disputeDeadline vaut la fin de la revue quand il n'y a pas de litige", async function () {
+      const { openBounty, reviewDeadline } = await setupInReview();
+
+      assert.equal(await openBounty.read.disputeDeadline([0n]), reviewDeadline);
+    });
+
+    it("le vote de litige ne peut pas être répété après une attribution par les validateurs", async function () {
+      const { openBounty } = await setupAwarded();
+
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        openBounty.write.voteDispute([0n, 1n], { account: sponsorA.account }),
+        openBounty,
+        "WrongStatus",
+        [AWARDED],
+      );
+    });
+  });
+
+  // --------------------------------------------------------------------
   describe("withdraw (gagnant)", function () {
     it("permet au gagnant de retirer toute la récompense", async function () {
       const { openBounty } = await setupAwarded();
@@ -977,6 +1455,44 @@ describe("OpenBounty", async function () {
       assert.equal(await openBounty.read.totalLiabilities(), parseEther("2"));
     });
 
+    it("bloque la réentrance aussi après un litige sans majorité", async function () {
+      const { openBounty, submissionDeadline, reviewDeadline } = await setup();
+      const attacker = await viem.deployContract("OpenBountyAttacker", [
+        openBounty.address,
+      ]);
+      await attacker.write.fund([0n], { value: parseEther("1") });
+      await openBounty.write.fundBounty([0n], {
+        account: sponsorA.account,
+        value: parseEther("0.5"),
+      });
+      await openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/1", "aaaaaaa"],
+        { account: devAlice.account },
+      );
+      await openBounty.write.submitSolution(
+        [0n, "https://github.com/acme/fastrender/pull/2", "bbbbbbb"],
+        { account: devBob.account },
+      );
+      await goTo(submissionDeadline);
+      await openBounty.write.approveSolution([0n, 0n], { account: validator1.account });
+      await openBounty.write.approveSolution([0n, 1n], { account: validator2.account });
+      await goTo(reviewDeadline);
+      // Un seul sponsor vote : pas de majorité, la prime finit en EXPIRED
+      await openBounty.write.voteDispute([0n, 0n], { account: sponsorA.account });
+      await goTo(reviewDeadline + DISPUTE_PERIOD);
+
+      await attacker.write.claimRefund([0n]);
+      await attacker.write.attack();
+
+      assert.equal(await attacker.read.reentryAttempts(), 1n);
+      assert.equal(await attacker.read.reentrySucceeded(), false);
+      assert.equal(
+        await publicClient.getBalance({ address: attacker.address }),
+        parseEther("1"),
+      );
+      assert.equal(await openBounty.read.totalLiabilities(), parseEther("1.5"));
+    });
+
     it("refuse l'ETH envoyé directement au contrat", async function () {
       const { openBounty } = await setup();
       await assert.rejects(
@@ -1014,13 +1530,34 @@ describe("OpenBounty", async function () {
       await openBounty.write.approveSolution([0n, 0n], { account: validator1.account });
       await openBounty.write.approveSolution([0n, 1n], { account: validator2.account });
 
-      await goTo(reviewDeadline);
+      // désaccord : la prime passe en litige, puis expire faute de majorité
+      await goTo(reviewDeadline + DISPUTE_PERIOD);
       await openBounty.write.finalizeExpired([0n]);
 
       await openBounty.write.claimRefund([0n], { account: creator.account });
       await openBounty.write.claimRefund([0n], { account: sponsorA.account });
       await openBounty.write.withdraw({ account: creator.account });
       await openBounty.write.withdraw({ account: sponsorA.account });
+
+      assert.equal(await openBounty.read.totalLiabilities(), 0n);
+      assert.equal(
+        await publicClient.getBalance({ address: openBounty.address }),
+        0n,
+      );
+    });
+
+    it("parcours C : désaccord des validateurs -> litige -> sponsors tranchent -> payer", async function () {
+      const { openBounty } = await setupDisputedSplit();
+
+      // les validateurs ont voté A puis B : les sponsors choisissent B
+      await openBounty.write.voteDispute([0n, 1n], { account: sponsorA.account });
+      await openBounty.write.voteDispute([0n, 1n], { account: sponsorB.account });
+
+      const bounty = await openBounty.read.getBounty([0n]);
+      assert.equal(Number(bounty.status), AWARDED);
+      assert.equal(bounty.winningSubmissionId, 1n);
+
+      await openBounty.write.withdraw({ account: devBob.account });
 
       assert.equal(await openBounty.read.totalLiabilities(), 0n);
       assert.equal(

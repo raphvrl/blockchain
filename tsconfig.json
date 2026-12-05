@@ -8,5 +8,5 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
-  "include": ["test", "scripts", "ignition", "hardhat.config.ts"]
+  "include": ["test", "scripts", "ignition", "hardhat.config.ts", "artifacts"]
 }

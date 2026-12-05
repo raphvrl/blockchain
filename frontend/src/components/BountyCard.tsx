@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { BountyView } from "../contract/types";
 import { Status } from "../contract/types";
+import { DISPUTE_PERIOD_SECONDS } from "../deployment";
 import { eth, formatDate, parseMetadata, timeLeft } from "../lib/format";
 import { StatusBadge } from "./StatusBadge";
 
@@ -13,6 +14,11 @@ export function BountyCard({ bounty, now }: { bounty: BountyView; now: number })
     deadline = `Soumissions : ${timeLeft(bounty.submissionDeadline, now)}`;
   } else if (status === Status.REVIEW) {
     deadline = `Validation : ${timeLeft(bounty.reviewDeadline, now)}`;
+  } else if (status === Status.DISPUTED) {
+    deadline = `Litige des sponsors : ${timeLeft(
+      Number(bounty.reviewDeadline) + Number(DISPUTE_PERIOD_SECONDS),
+      now,
+    )}`;
   }
 
   return (

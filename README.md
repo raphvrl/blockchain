@@ -12,14 +12,20 @@ FINANCER  →  PROPOSER  →  VALIDER  →  PAYER
 2. Des **développeurs** proposent une correction (lien Pull Request + commit).
 3. Trois **validateurs** désignés à la création votent : 2 votes sur la même
    solution désignent le gagnant.
-4. Le gagnant retire la récompense. Si la prime expire sans gagnant, chaque
+4. En cas de désaccord (au moins 2 solutions votées, aucune à 2 votes), les
+   **sponsors** tranchent pendant 3 jours. Chacun pèse selon sa contribution :
+   une solution gagne avec plus de 50 % des ETH de la prime.
+5. Le gagnant retire la récompense. Si la prime expire sans gagnant, chaque
    sponsor récupère sa contribution.
 
 Le contrat garde les fonds et applique ces règles. Il n'y a **aucun
 administrateur** : personne ne peut déplacer les fonds en dehors des règles.
 
-> **État d'avancement** : contrat `OpenBounty.sol` écrit, testé, déployé et
-> vérifié sur Base Sepolia (BaseScan). Frontend React (4 pages) fonctionnel.
+> **État d'avancement** : contrat `OpenBounty.sol` déployé et vérifié sur
+> Base Sepolia (version sans litige). Une version avec litige entre validateurs
+> (`DISPUTED`) est écrite et testée en local ; son déploiement est **en attente**,
+> et l'adresse ci-dessous restera celle de la version précédente jusqu'à ce moment.
+> Frontend React (4 pages) fonctionnel.
 
 ## Documentation
 
@@ -39,6 +45,9 @@ npm install
 ```shell
 npm test                 # tout (OpenBounty + exercices)
 npm run test:openbounty  # uniquement OpenBounty
+npm run test:frontend   # tests unitaires du frontend (Vitest)
+npm run test:all        # contrat + exercices + frontend
+npm run test:e2e        # test dans un vrai navigateur (nœud local lancé)
 npm run typecheck        # compile puis vérifie les types TypeScript
 ```
 
@@ -80,7 +89,7 @@ npx hardhat build && npm --prefix frontend run export-abi
 
 ```shell
 npx hardhat node                    # terminal 1
-npm run seed:local                  # terminal 2 : 4 primes de démonstration
+npm run seed:local                  # terminal 2 : 5 primes de démonstration
 VITE_NETWORK=local npm run frontend # terminal 3
 ```
 
@@ -93,6 +102,22 @@ publics de Hardhat. Choisis le compte avec `?account=N` dans l'URL
 (0 créateur, 1-3 validateurs, 4-5 sponsors, 6-7 développeurs), par exemple
 `http://localhost:5173/bounty/1?account=2`. Les clés de ces comptes sont publiques :
 ne les utilise jamais sur un vrai réseau.
+
+La prime **#4** est en litige (les validateurs ne sont pas d'accord). Ouvre-la avec
+`?account=4`, puis vote pour une solution ; avec `?account=5` vote pour la même :
+dès que deux sponsors sont d'accord, la solution gagne.
+
+### Démo avec MetaMask (présentation)
+
+```shell
+npm run demo    # Windows PowerShell : nœud, démo, frontend, navigateur
+```
+
+Le script prépare tout ; les votes se font à la main dans MetaMask. Première
+fois seulement : ajoute un réseau « Hardhat local » (RPC `http://127.0.0.1:8545`,
+chain ID `31337`, symbole ETH), puis importe les comptes avec les clés privées
+affichées par `npx hardhat node`. Ces clés sont publiques : ne les utilise
+jamais sur un vrai réseau.
 
 ## Déploiement
 

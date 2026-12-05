@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { network } from "hardhat";
 
 describe("Guestbook", async function () {
-  const { viem } = await network.create();
+  const { viem, networkHelpers } = await network.create();
   const publicClient = await viem.getPublicClient();
 
   it("starts with zero messages", async function () {
@@ -80,15 +80,8 @@ describe("Guestbook", async function () {
 
     await guestbook.write.postMessage(["Premier message"]);
 
-    await publicClient.request({
-      method: "evm_increaseTime",
-      params: [86400],
-    });
-
-    await publicClient.request({
-      method: "evm_mine",
-      params: [],
-    });
+    // Avance l'horloge de 24 h (mine aussi un bloc)
+    await networkHelpers.time.increase(86400);
 
     await guestbook.write.postMessage(["Deuxième message"]);
 

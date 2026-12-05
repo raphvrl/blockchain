@@ -19,4 +19,5 @@ export const Status = {
   REVIEW: 1,
   AWARDED: 2,
   EXPIRED: 3,
+  DISPUTED: 4,
 } as const;

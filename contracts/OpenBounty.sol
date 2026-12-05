@@ -12,6 +12,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///  - Des développeurs proposent une correction (lien Pull Request + commit).
 ///  - 3 validateurs désignés à la création votent. 2 votes sur la MÊME
 ///    solution suffisent pour désigner le gagnant.
+///  - En cas de désaccord (au moins 2 solutions ont reçu un vote et aucune
+///    n'a 2 votes), les sponsors tranchent pendant une période de litige.
+///    Leur poids de vote est leur contribution. Une solution gagne avec plus
+///    de 50 % des ETH de la prime.
 ///  - Le gagnant retire la récompense. Sans gagnant, chaque sponsor récupère
 ///    sa propre contribution.
 ///
@@ -20,20 +24,27 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///
 /// Calendrier d'une prime (t = block.timestamp) :
 ///
-///   t < submissionDeadline                      -> OPEN   (financer + proposer)
-///   submissionDeadline <= t < reviewDeadline    -> REVIEW (les validateurs votent)
-///   t >= reviewDeadline et pas de gagnant       -> EXPIRED (remboursements)
-///   2 votes sur la même solution                -> AWARDED (gagnant crédité)
+///   t < submissionDeadline                      -> OPEN     (financer + proposer)
+///   submissionDeadline <= t < reviewDeadline    -> REVIEW   (les validateurs votent)
+///   2 votes sur la même solution                -> AWARDED  (gagnant crédité)
+///   t >= reviewDeadline, >= 2 solutions votées  -> DISPUTED (les sponsors votent)
+///                                                  jusqu'à reviewDeadline + DISPUTE_PERIOD
+///   majorité des sponsors sur une solution      -> AWARDED
+///   fin de la période (ou pas de litige)        -> EXPIRED  (remboursements)
 contract OpenBounty is ReentrancyGuard {
     // ------------------------------------------------------------------
     // Types
     // ------------------------------------------------------------------
 
+    /// @dev OPEN, AWARDED et EXPIRED sont stockés. REVIEW et DISPUTED sont
+    ///      déduits de la date (voir `_currentStatus`). DISPUTED est en
+    ///      dernier pour ne pas renuméroter les valeurs existantes.
     enum Status {
         OPEN,
         REVIEW,
         AWARDED,
-        EXPIRED
+        EXPIRED,
+        DISPUTED
     }
 
     struct Submission {
@@ -44,8 +55,8 @@ contract OpenBounty is ReentrancyGuard {
     }
 
     /// @dev Données stockées pour une prime. `storedStatus` ne contient que
-    ///      OPEN, AWARDED ou EXPIRED : REVIEW est déduit de la date (voir
-    ///      `_currentStatus`).
+    ///      OPEN, AWARDED ou EXPIRED : REVIEW et DISPUTED sont déduits de la
+    ///      date (voir `_currentStatus`).
     struct Bounty {
         address creator;
         string metadataCID; // description hors chaîne (IPFS ou autre)
@@ -57,6 +68,7 @@ contract OpenBounty is ReentrancyGuard {
         address[3] validators;
         address[] sponsors;
         Submission[] submissions;
+        uint256[] candidateIds; // solutions ayant reçu au moins 1 vote de validateur
     }
 
     /// @notice Vue publique d'une prime (retournée par `getBounty`).
@@ -81,6 +93,9 @@ contract OpenBounty is ReentrancyGuard {
     uint256 public constant VALIDATOR_COUNT = 3;
     uint8 public constant APPROVALS_REQUIRED = 2;
     uint256 public constant MAX_TEXT_LENGTH = 256; // limite des textes stockés
+    /// Durée du litige après la fin de la revue, si au moins 2 solutions ont
+    /// été votées par les validateurs.
+    uint256 public constant DISPUTE_PERIOD = 3 days;
 
     // ------------------------------------------------------------------
     // Stockage
@@ -96,6 +111,12 @@ contract OpenBounty is ReentrancyGuard {
 
     /// bountyId => validateur => a déjà voté ? (1 seul vote par prime)
     mapping(uint256 => mapping(address => bool)) public hasVoted;
+
+    /// bountyId => solution => poids cumulé des votes des sponsors (litige)
+    mapping(uint256 => mapping(uint256 => uint256)) public disputeWeight;
+
+    /// bountyId => sponsor => a déjà voté dans le litige ?
+    mapping(uint256 => mapping(address => bool)) public hasVotedDispute;
 
     /// Crédits retirables : adresse => ETH que `withdraw()` peut envoyer.
     mapping(address => uint256) public pendingWithdrawals;
@@ -136,6 +157,13 @@ contract OpenBounty is ReentrancyGuard {
         address indexed validator,
         uint8 approvals
     );
+    event DisputeVoted(
+        uint256 indexed bountyId,
+        uint256 indexed submissionId,
+        address indexed sponsor,
+        uint256 weight,
+        uint256 totalWeight
+    );
     event BountyAwarded(
         uint256 indexed bountyId,
         uint256 indexed submissionId,
@@ -168,6 +196,9 @@ contract OpenBounty is ReentrancyGuard {
     error NothingToRefund();
     error NothingToWithdraw();
     error TransferFailed();
+    error NotSponsor();
+    error ValidatorCannotVoteDispute();
+    error NotCandidate(uint256 bountyId, uint256 submissionId);
 
     // ------------------------------------------------------------------
     // 1. Créer une prime
@@ -275,7 +306,7 @@ contract OpenBounty is ReentrancyGuard {
     }
 
     // ------------------------------------------------------------------
-    // 4. Voter
+    // 4. Voter (validateurs)
     // ------------------------------------------------------------------
 
     /// @notice Un validateur approuve une solution. Un seul vote par prime.
@@ -297,40 +328,68 @@ contract OpenBounty is ReentrancyGuard {
 
         Submission storage s = b.submissions[submissionId];
         s.approvals += 1;
+        if (s.approvals == 1) {
+            // Première voix : la solution devient candidate au litige.
+            b.candidateIds.push(submissionId);
+        }
 
         emit SolutionApproved(bountyId, submissionId, msg.sender, s.approvals);
 
         if (s.approvals >= APPROVALS_REQUIRED) {
-            // Statut terminal : plus aucun vote ni gagnant possible ensuite.
-            b.storedStatus = Status.AWARDED;
-            b.winningSubmissionId = submissionId;
-
-            // Le gagnant reçoit un CRÉDIT (il devra appeler withdraw()).
-            // L'argent reste dans le contrat : même total, autre étiquette.
-            pendingWithdrawals[s.developer] += b.totalReward;
-
-            emit BountyAwarded(
-                bountyId,
-                submissionId,
-                s.developer,
-                b.totalReward
-            );
+            _award(bountyId, b, submissionId);
         }
     }
 
     // ------------------------------------------------------------------
-    // 5. Expirer
+    // 5. Trancher un litige (sponsors)
+    // ------------------------------------------------------------------
+
+    /// @notice Un sponsor vote pour une solution candidate pendant le litige.
+    ///         Son poids est sa contribution. Une solution gagne dès qu'elle
+    ///         dépasse 50 % des ETH de la prime. Les validateurs de la prime ne
+    ///         peuvent pas voter ici : ils ont déjà voté en REVIEW.
+    /// @dev Une seule solution peut dépasser 50 % : deux solutions ne peuvent
+    ///      pas le faire en même temps, car chaque sponsor vote une seule fois.
+    function voteDispute(uint256 bountyId, uint256 submissionId) external {
+        Bounty storage b = _getBounty(bountyId);
+        _requireStatus(b, Status.DISPUTED);
+
+        uint256 weight = contributions[bountyId][msg.sender];
+        if (weight == 0) revert NotSponsor();
+        // Un validateur a déjà voté : il ne peut pas peser deux fois.
+        if (_isValidator(b, msg.sender)) revert ValidatorCannotVoteDispute();
+        if (hasVotedDispute[bountyId][msg.sender]) revert AlreadyVoted();
+        if (submissionId >= b.submissions.length) {
+            revert SolutionDoesNotExist(bountyId, submissionId);
+        }
+        if (b.submissions[submissionId].approvals == 0) {
+            revert NotCandidate(bountyId, submissionId);
+        }
+
+        hasVotedDispute[bountyId][msg.sender] = true;
+        disputeWeight[bountyId][submissionId] += weight;
+        uint256 total = disputeWeight[bountyId][submissionId];
+
+        emit DisputeVoted(bountyId, submissionId, msg.sender, weight, total);
+
+        if (total * 2 > b.totalReward) {
+            _award(bountyId, b, submissionId);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. Expirer
     // ------------------------------------------------------------------
 
     /// @notice Passe la prime en EXPIRED si la période de vote est terminée
-    ///         sans gagnant. N'importe qui peut l'appeler.
+    ///         sans gagnant (et sans litige en cours). N'importe qui peut l'appeler.
     function finalizeExpired(uint256 bountyId) external {
         Bounty storage b = _getBounty(bountyId);
         _expire(bountyId, b);
     }
 
     // ------------------------------------------------------------------
-    // 6. Demander un remboursement
+    // 7. Demander un remboursement
     // ------------------------------------------------------------------
 
     /// @notice Un sponsor récupère SA contribution si la prime a expiré.
@@ -360,7 +419,7 @@ contract OpenBounty is ReentrancyGuard {
     }
 
     // ------------------------------------------------------------------
-    // 7. Retirer
+    // 8. Retirer
     // ------------------------------------------------------------------
 
     /// @notice Envoie à l'appelant tous ses crédits (récompense gagnée et/ou
@@ -381,7 +440,7 @@ contract OpenBounty is ReentrancyGuard {
     }
 
     // ------------------------------------------------------------------
-    // 8. Lecture
+    // 9. Lecture
     // ------------------------------------------------------------------
 
     /// @notice Informations publiques d'une prime.
@@ -412,10 +471,23 @@ contract OpenBounty is ReentrancyGuard {
 
     /// @notice Statut actuel (tient compte des dates, contrairement au
     ///         statut stocké qui peut être en retard tant que personne n'a
-    ///         appelé `finalizeExpired`). Une prime dont la revue est finie
-    ///         sans gagnant est affichée EXPIRED.
+    ///         appelé `finalizeExpired`).
     function getStatus(uint256 bountyId) external view returns (Status) {
         return _currentStatus(_getBounty(bountyId));
+    }
+
+    /// @notice Date à partir de laquelle la prime peut être figée en EXPIRED
+    ///         (fin de la revue, ou fin du litige s'il y en a un).
+    function disputeDeadline(uint256 bountyId) external view returns (uint256) {
+        return _finalDeadline(_getBounty(bountyId));
+    }
+
+    /// @notice Solutions pouvant être choisies pendant un litige (au moins
+    ///         une voix de validateur).
+    function getCandidates(
+        uint256 bountyId
+    ) external view returns (uint256[] memory) {
+        return _getBounty(bountyId).candidateIds;
     }
 
     function getSponsors(
@@ -458,12 +530,22 @@ contract OpenBounty is ReentrancyGuard {
         return bounties[bountyId];
     }
 
+    /// @dev Fin de la phase qui peut mener à EXPIRED : la revue, ou le
+    ///      litige s'il y a au moins 2 candidats.
+    function _finalDeadline(Bounty storage b) private view returns (uint256) {
+        if (b.candidateIds.length >= 2) {
+            return uint256(b.reviewDeadline) + DISPUTE_PERIOD;
+        }
+        return b.reviewDeadline;
+    }
+
     /// @dev Statut réel à l'instant présent.
     function _currentStatus(Bounty storage b) private view returns (Status) {
         if (b.storedStatus != Status.OPEN) return b.storedStatus;
         if (block.timestamp < b.submissionDeadline) return Status.OPEN;
         if (block.timestamp < b.reviewDeadline) return Status.REVIEW;
-        return Status.EXPIRED; // revue terminée sans gagnant
+        if (block.timestamp < _finalDeadline(b)) return Status.DISPUTED;
+        return Status.EXPIRED; // revue (et litige éventuel) terminés sans gagnant
     }
 
     function _requireStatus(Bounty storage b, Status expected) private view {
@@ -473,10 +555,28 @@ contract OpenBounty is ReentrancyGuard {
 
     function _expire(uint256 bountyId, Bounty storage b) private {
         if (b.storedStatus != Status.OPEN) revert WrongStatus(b.storedStatus);
-        if (block.timestamp < b.reviewDeadline) revert NotExpiredYet();
+        if (block.timestamp < _finalDeadline(b)) revert NotExpiredYet();
 
         b.storedStatus = Status.EXPIRED;
         emit BountyExpired(bountyId);
+    }
+
+    /// @dev Marque la solution gagnante et crédite le développeur. L'argent
+    ///      reste dans le contrat : seul le crédit change.
+    function _award(
+        uint256 bountyId,
+        Bounty storage b,
+        uint256 submissionId
+    ) private {
+        address winner = b.submissions[submissionId].developer;
+
+        b.storedStatus = Status.AWARDED;
+        b.winningSubmissionId = submissionId;
+
+        // Le gagnant reçoit un CRÉDIT (il devra appeler withdraw()).
+        pendingWithdrawals[winner] += b.totalReward;
+
+        emit BountyAwarded(bountyId, submissionId, winner, b.totalReward);
     }
 
     function _addContribution(

@@ -20,7 +20,14 @@ const HARDHAT_ACCOUNTS = [
 const isLocal = import.meta.env.VITE_NETWORK === "local";
 
 /**
- * Mode local : `?account=N` dans l'URL choisit le compte de test Hardhat
+ * Mode local avec MetaMask (`VITE_WALLET=metamask`) : démo avec un vrai
+ * portefeuille branché sur le nœud local. Sans cette variable, le mode local
+ * utilise des comptes simulés (tests automatiques, e2e).
+ */
+const localWithMetaMask = isLocal && import.meta.env.VITE_WALLET === "metamask";
+
+/**
+ * Mode local simulé : `?account=N` dans l'URL choisit le compte de test Hardhat
  * (ex. http://localhost:5173/?account=6). Les transactions sont de vraies
  * transactions envoyées au nœud local.
  */
@@ -31,12 +38,12 @@ function localConnector() {
 }
 
 /**
- * Configuration wagmi : un seul réseau (Base Sepolia) et les portefeuilles
- * du navigateur (MetaMask, via EIP-1193 / EIP-6963).
+ * Configuration wagmi : un seul réseau (Base Sepolia, ou le nœud local) et les
+ * portefeuilles du navigateur (MetaMask, via EIP-1193 / EIP-6963).
  */
 export const config = createConfig({
   chains: [chain],
-  connectors: isLocal ? [localConnector()] : [injected()],
+  connectors: isLocal && !localWithMetaMask ? [localConnector()] : [injected()],
   transports: { [chain.id]: http(RPC_URL) },
 });
 

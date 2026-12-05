@@ -11,6 +11,7 @@ import { contractBase } from "../hooks/useBounties";
 import { useBlockTimes } from "../hooks/useBlockTimes";
 import { eventBountyId, useEvents, type BountyEvent } from "../hooks/useEvents";
 import { useNow } from "../hooks/useNow";
+import { disputeEligibility, disputeShare } from "../lib/dispute";
 import {
   eth,
   formatDate,
@@ -67,6 +68,35 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
     query: { enabled: !!address, ...refresh },
   });
 
+  // Litige : candidats, poids de chaque candidat, date limite, mon vote
+  const candidatesQ = useReadContract({
+    ...contractBase,
+    functionName: "getCandidates",
+    args: [bountyId],
+    query: refresh,
+  });
+  const candidates = candidatesQ.data ?? [];
+  const disputeEndQ = useReadContract({
+    ...contractBase,
+    functionName: "disputeDeadline",
+    args: [bountyId],
+    query: refresh,
+  });
+  const weightsQ = useReadContracts({
+    contracts: candidates.map((c) => ({
+      ...contractBase,
+      functionName: "disputeWeight" as const,
+      args: [bountyId, c] as const,
+    })),
+    query: { enabled: candidates.length > 0, ...refresh },
+  });
+  const myDisputeVoteQ = useReadContract({
+    ...contractBase,
+    functionName: "hasVotedDispute",
+    args: address ? [bountyId, address] : undefined,
+    query: { enabled: !!address, ...refresh },
+  });
+
   const events = useEvents();
   const bountyEvents: BountyEvent[] = (events.data ?? []).filter(
     (e) => eventBountyId(e) === bountyId,
@@ -113,6 +143,19 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
   }));
   const mine = contributions.find((c) => sameAddress(c.sponsor, address));
   const pending = mineQ.data ?? 0n;
+
+  const weights = new Map<bigint, bigint>(
+    candidates.map((c, i) => [c, (weightsQ.data?.[i]?.result as bigint | undefined) ?? 0n]),
+  );
+  const disputeHappened = bountyEvents.some((e) => e.eventName === "DisputeVoted");
+  const disputeDeadline = disputeEndQ.data ?? 0n;
+  const votedInDispute = myDisputeVoteQ.data === true;
+  const eligibility = disputeEligibility({
+    connected: !!address,
+    isValidator,
+    sponsorAmount: mine?.amount ?? 0n,
+    alreadyVoted: votedInDispute,
+  });
 
   return (
     <>
@@ -169,7 +212,7 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
             </dd>
           </div>
         </dl>
-        <Timeline status={status} />
+        <Timeline status={status} disputed={disputeHappened} />
       </section>
 
       {/* ---------------------------- Actions ---------------------------- */}
@@ -202,6 +245,21 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
                 : " Utilise les boutons « Approuver » dans la liste des solutions."
               : ""}
           </p>
+        )}
+
+        {status === Status.DISPUTED && (
+          <DisputePanel
+            bountyId={bountyId}
+            total={bounty.totalReward}
+            candidates={candidates}
+            weights={weights}
+            deadline={disputeDeadline}
+            now={now}
+            canVote={eligibility.canVote}
+            reason={eligibility.reason}
+            busy={busy}
+            send={send}
+          />
         )}
 
         {status === Status.AWARDED && (
@@ -297,6 +355,11 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
                   <span className="votes">
                     {s.approvals}/2 approbation{s.approvals > 1 ? "s" : ""}
                   </span>
+                  {status === Status.DISPUTED && weights.has(BigInt(i)) && (
+                    <span className="chip">
+                      litige : {eth(weights.get(BigInt(i))!)} ETH
+                    </span>
+                  )}
                   {voters.length > 0 && (
                     <span className="muted small">
                       {voters.map((v) => (sameAddress(v, address) ? "toi" : v.slice(0, 6))).join(", ")}
@@ -380,6 +443,77 @@ function BountyDetail({ bountyId }: { bountyId: bigint }) {
 
 type SendFn = ReturnType<typeof useTx>["send"];
 
+function DisputePanel({
+  bountyId,
+  total,
+  candidates,
+  weights,
+  deadline,
+  now,
+  canVote,
+  reason,
+  busy,
+  send,
+}: {
+  bountyId: bigint;
+  total: bigint;
+  candidates: readonly bigint[];
+  weights: Map<bigint, bigint>;
+  deadline: bigint;
+  now: number;
+  canVote: boolean;
+  reason: string;
+  busy: boolean;
+  send: SendFn;
+}) {
+  const threshold = total / 2n;
+  return (
+    <div className="action-box">
+      <h3>Litige : les validateurs ne sont pas d'accord</h3>
+      <p className="muted">
+        Les sponsors tranchent jusqu'au {formatDate(deadline)} ({timeLeft(deadline, now)}). Chaque
+        sponsor pèse selon sa contribution. Une solution gagne si elle dépasse{" "}
+        <strong>{eth(threshold)} ETH</strong> (plus de 50 % de {eth(total)} ETH). Sans majorité,
+        la prime expire et chacun est remboursé.
+      </p>
+      <ul className="list">
+        {candidates.map((c) => {
+          const w = weights.get(c) ?? 0n;
+          const pct = disputeShare(w, total);
+          return (
+            <li key={c.toString()}>
+              <div className="list-main">
+                <strong>Solution #{c.toString()}</strong>
+                <span className="muted">
+                  {eth(w)} ETH sur {eth(total)} ({pct.toFixed(1)} %)
+                </span>
+              </div>
+              <div className="list-side">
+                {canVote && (
+                  <button
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={() =>
+                      send({
+                        label: `Vote des sponsors pour la solution #${c.toString()}`,
+                        functionName: "voteDispute",
+                        args: [bountyId, c],
+                      })
+                    }
+                  >
+                    Voter pour la solution #{c.toString()}
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {!canVote && reason && <p className="muted small">{reason}</p>}
+    </div>
+  );
+}
+
 function FundBox({ bountyId, busy, send }: { bountyId: bigint; busy: boolean; send: SendFn }) {
   const [amount, setAmount] = useState("0.001");
   let valid = true;
@@ -455,13 +589,23 @@ function SubmitBox({ bountyId, busy, send }: { bountyId: bigint; busy: boolean; 
   );
 }
 
-function Timeline({ status }: { status: number }) {
+function Timeline({ status, disputed }: { status: number; disputed: boolean }) {
+  const concluded = status === Status.AWARDED || status === Status.EXPIRED;
   const steps = [
     { label: "Financement & soumissions", active: status === Status.OPEN, done: status !== Status.OPEN },
-    { label: "Validation (2 votes sur 3)", active: status === Status.REVIEW, done: status > Status.REVIEW },
+    {
+      label: "Validation (2 votes sur 3)",
+      active: status === Status.REVIEW,
+      done: status !== Status.OPEN && status !== Status.REVIEW,
+    },
+    {
+      label: "Litige des sponsors (> 50 %)",
+      active: status === Status.DISPUTED,
+      done: disputed && concluded,
+    },
     {
       label: status === Status.EXPIRED ? "Expirée — remboursements" : "Attribuée — paiement",
-      active: status >= Status.AWARDED,
+      active: concluded,
       done: false,
     },
   ];
@@ -484,6 +628,7 @@ const EVENT_LABEL: Record<string, string> = {
   BountyAwarded: "Gagnant désigné",
   BountyExpired: "Prime expirée",
   RefundClaimed: "Remboursement réclamé",
+  DisputeVoted: "Vote d'un sponsor (litige)",
 };
 
 function describe(e: BountyEvent): string {
@@ -498,6 +643,8 @@ function describe(e: BountyEvent): string {
       return `${e.args.validator.slice(0, 8)}… → solution #${e.args.submissionId} (${e.args.approvals}/2)`;
     case "BountyAwarded":
       return `solution #${e.args.submissionId}, ${eth(e.args.reward)} ETH pour ${e.args.winner.slice(0, 8)}…`;
+    case "DisputeVoted":
+      return `${eth(e.args.weight)} ETH pour la solution #${e.args.submissionId} (${e.args.sponsor.slice(0, 8)}…)`;
     case "RefundClaimed":
       return `${eth(e.args.amount)} ETH pour ${e.args.sponsor.slice(0, 8)}…`;
     default:

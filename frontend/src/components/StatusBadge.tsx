@@ -6,6 +6,7 @@ const CLASS: Record<number, string> = {
   [Status.REVIEW]: "review",
   [Status.AWARDED]: "awarded",
   [Status.EXPIRED]: "expired",
+  [Status.DISPUTED]: "disputed",
 };
 
 export function StatusBadge({ status }: { status: number }) {

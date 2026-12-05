@@ -38,7 +38,7 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
     const amount = parseEther("1");
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: amount,
     });
@@ -51,7 +51,7 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
 
     await assert.rejects(
-      escrow.write.fund([], {
+      escrow.write.fund({
         account: other.account,
         value: parseEther("1"),
       }),
@@ -63,7 +63,7 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
 
     await assert.rejects(
-      escrow.write.fund([], {
+      escrow.write.fund({
         account: client.account,
         value: 0n,
       }),
@@ -74,19 +74,19 @@ describe("SimpleEscrow", async function () {
   it("allows only the freelancer to mark work as delivered", async function () {
     const escrow = await deployEscrow();
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: parseEther("1"),
     });
 
     await assert.rejects(
-      escrow.write.markDelivered([], {
+      escrow.write.markDelivered({
         account: client.account,
       }),
       /Only freelancer/
     );
 
-    await escrow.write.markDelivered([], {
+    await escrow.write.markDelivered({
       account: freelancer.account,
     });
 
@@ -97,16 +97,16 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
     const amount = parseEther("1");
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: amount,
     });
 
-    await escrow.write.markDelivered([], {
+    await escrow.write.markDelivered({
       account: freelancer.account,
     });
 
-    await escrow.write.releasePayment([], {
+    await escrow.write.releasePayment({
       account: client.account,
     });
 
@@ -118,12 +118,12 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
     const amount = parseEther("1");
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: amount,
     });
 
-    await escrow.write.cancel([], {
+    await escrow.write.cancel({
       account: client.account,
     });
 
@@ -135,16 +135,16 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
     const amount = parseEther("1");
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: amount,
     });
 
-    await escrow.write.markDelivered([], {
+    await escrow.write.markDelivered({
       account: freelancer.account,
     });
 
-    await escrow.write.releasePayment([], {
+    await escrow.write.releasePayment({
       account: client.account,
     });
 
@@ -152,7 +152,7 @@ describe("SimpleEscrow", async function () {
       address: freelancer.account.address,
     });
 
-    await escrow.write.withdraw([], {
+    await escrow.write.withdraw({
       account: freelancer.account,
     });
 
@@ -168,16 +168,16 @@ describe("SimpleEscrow", async function () {
     const escrow = await deployEscrow();
     const amount = parseEther("1");
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: amount,
     });
 
-    await escrow.write.cancel([], {
+    await escrow.write.cancel({
       account: client.account,
     });
 
-    await escrow.write.withdraw([], {
+    await escrow.write.withdraw({
       account: client.account,
     });
 
@@ -187,21 +187,21 @@ describe("SimpleEscrow", async function () {
   it("rejects withdrawal by the wrong person", async function () {
     const escrow = await deployEscrow();
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: parseEther("1"),
     });
 
-    await escrow.write.markDelivered([], {
+    await escrow.write.markDelivered({
       account: freelancer.account,
     });
 
-    await escrow.write.releasePayment([], {
+    await escrow.write.releasePayment({
       account: client.account,
     });
 
     await assert.rejects(
-      escrow.write.withdraw([], {
+      escrow.write.withdraw({
         account: other.account,
       }),
       /Only freelancer/
@@ -211,25 +211,25 @@ describe("SimpleEscrow", async function () {
   it("rejects a second withdrawal", async function () {
     const escrow = await deployEscrow();
 
-    await escrow.write.fund([], {
+    await escrow.write.fund({
       account: client.account,
       value: parseEther("1"),
     });
 
-    await escrow.write.markDelivered([], {
+    await escrow.write.markDelivered({
       account: freelancer.account,
     });
 
-    await escrow.write.releasePayment([], {
+    await escrow.write.releasePayment({
       account: client.account,
     });
 
-    await escrow.write.withdraw([], {
+    await escrow.write.withdraw({
       account: freelancer.account,
     });
 
     await assert.rejects(
-      escrow.write.withdraw([], {
+      escrow.write.withdraw({
         account: freelancer.account,
       }),
       /Nothing to withdraw/
